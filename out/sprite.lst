@@ -1,0 +1,1172 @@
+mads 2.1.5 build 3 (21 Feb 22)
+Source: sprite.asm
+     1 				        icl 'equates.asm'
+Source: equates.asm
+     1 				; printing variables and constants
+     2 = 0346			putchar_ptr = $346                      ; CONSTANT: putchar_ptr = $346 (OS character output vector address)
+     3 = 02F0			csrhinh     = $2F0                      ; CONSTANT: csrhinh = $2F0 (OS cursor visible/hidden control address)        
+     4 = 0054			rowcrs      = $54                       ; CONSTANT: rowcrs = $54 (OS zero page address that controls cursor row)
+     5 = 0055			colcrs      = $55                       ; CONSTANT: colcrs = $55 (OS zero page address that controls cursor column)
+     6 = 0030			offset_to_char = $30                    ; Offset from integer literal to ATASCII character equivalent of the number
+     7
+     8 				; graphics variables and constants
+     9 = 0080			plotX_lo    = $80       ; low byte of X coordinate (0-319 needs 2 bytes!)
+    10 = 0081			plotX_hi    = $81       ; high byte of X coordinate
+    11 = 0082			plotY       = $82       ; Y coordinate (0-191, fits in one byte)
+    12 = 0083			temp_lo     = $83       ; temporary storage low byte
+    13 = 0084			temp_hi     = $84       ; temporary storage high byte
+    14 = 0085			scrptr_lo   = $85       ; calculated screen address low byte
+    15 = 0086			scrptr_hi   = $86       ; calculated screen address high byte
+    16 = 0087			save_lo     = $87       ; saved plotY × 8 low byte
+    17 = 0088			save_hi     = $88       ; saved plotY × 8 high byte
+    18 = 0089			bitpos      = $89       ; bit position within byte (plotX mod 8) that our pixel lives in
+    19 = 008A			bitmask     = $8A       ; save our mask that we will use to turn ONLY our pixel on
+    20
+    21 = 008B			strptr_lo   = $8B                       ; low byte of string address
+    22 = 008C			strptr_hi   = $8C                       ; high byte of string address
+    23
+    24 				; drawLine variables
+    25 = 008D			x1      = $8D       ; start X low byte
+    26 = 008E			x1_hi   = $8E       ; start X high byte
+    27 = 008F			y1      = $8F       ; start Y
+    28 = 0090			x2      = $90       ; end X low byte
+    29 = 0091			x2_hi   = $91       ; end X high byte
+    30 = 0092			y2      = $92       ; end Y
+    31 = 0093			dx_lo   = $93       ; delta X low byte
+    32 = 0094			dx_hi   = $94       ; delta X high byte
+    33 = 0095			dy      = $95       ; delta Y
+    34 = 0096			err_lo  = $96       ; error accumulator low byte
+    35 = 0097			err_hi  = $97       ; error accumulator high byte
+    36
+    37 				; drawCircle variables
+    38 = 009B			cx      = $9B       ; center X low byte
+    39 = 009C			cx_hi   = $9C       ; center X high byte
+    40 = 009D			cy      = $9D       ; center Y
+    41 = 009E			radius  = $9E       ; circle radius
+    42 = 009F			circX   = $9F       ; current x offset (starts at 0)
+    43 = 00A0			circY   = $A0       ; current y offset (starts at radius)
+    44 = 00A1			cerr_lo = $A1       ; error term low byte (signed)
+    45 = 00A2			cerr_hi = $A2       ; error term high byte
+    46
+    47 				; print16bit variables
+    48 = 00A3			p16_val_lo  = $A3       ; 16-bit value to print low byte
+    49 = 00A4			p16_val_hi  = $A4       ; 16-bit value to print high byte
+    50 = 00A5			p16_digit   = $A5       ; current digit counter
+    51
+    52 				; GR.8 color registers
+    53 = 02C5			COLPF1  = $02C5     ; foreground pixel color shadow
+    54 = 02C6			COLPF2  = $02C6     ; background color shadow
+    55 = 02C8			COLBK   = $02C8     ; border color shadow
+    56
+    57 = 00A6			spritePtr_lo = $A6      ; pointer into sprite data, advances each byte
+    58 = 00A7			spritePtr_hi = $A7
+    59 = 00A8			spriteByte   = $A8      ; current byte being tested
+    60 = 00A9			spriteMask   = $A9      ; current bit mask (shifts right each test)
+    61 = 00AA			spriteRow    = $AA      ; current row (0-11)
+    62 = 00AB			columnBase   = $AB      ; 0 or 8 depending on which byte in the row
+    63 = 00AC			byteCount    = $AC      ; 0-23, total byte counter
+    64 = 00AD			baseX_lo     = $AD      ; ship's starting X (saved so we can recompute each pixel)
+    65 = 00AE			baseX_hi     = $AE
+    66 = 00AF			baseY        = $AF      ; ship's starting Y
+    67 = 00B0			bitCounter   = $B0
+    68
+    69 				; =====================================================================
+    70 				; CIO (Central I/O) constants
+    71 				; CIO is the Atari OS I/O system. We use it to open graphics mode.
+    72 				; Each I/O channel uses an IOCB (I/O Control Block) — a fixed block
+    73 				; of memory containing command, device, buffer address, and aux bytes.
+    74 				; We use IOCB6 (base address $0360) for graphics.
+    75 				; X register = $60 tells CIOV which IOCB to use (IOCB6).
+    76 				; =====================================================================
+    77 = E456			CIOV    = $E456     ; OS CIO entry point — call jsr CIOV to execute
+    78 = 0342			ICCOM   = $0342     ; IOCB6 command register
+    79 				                    ;   $03 = OPEN   (open a device)
+    80 				                    ;   $0C = CLOSE  (close a device)
+    81 = 0344			ICBAL   = $0344     ; IOCB6 buffer address low byte
+    82 				                    ;   for OPEN: points to device name string "S:"
+    83 = 0345			ICBAH   = $0345     ; IOCB6 buffer address high byte
+    84 				                    ;   together with ICBAL forms 16-bit pointer to "S:"
+    85 = 034A			ICAX1   = $034A     ; IOCB6 auxiliary byte 1
+    86 				                    ;   for OPEN: $0C = read/write access mode
+    87 = 034B			ICAX2   = $034B     ; IOCB6 auxiliary byte 2
+    88 				                    ;   for OPEN: graphics mode number (8 = GR.8)
+    89
+    90 				; =====================================================================
+    91 				; Screen RAM pointer
+    92 				; After CIO opens GR.8, the OS stores the address of screen RAM
+    93 				; in SAVMSC (two bytes). $58 = low byte, $59 = high byte.
+    94 				; On our 800XL PAL system screen RAM ends up at $B060.
+    95 				; =====================================================================
+    96 = 0058			SAVMSC  = $58       ; zero page address — low byte of screen RAM address
+    97 				                    ; $59 automatically contains the high byte
+    98
+    99 				; =====================================================================
+   100 				; Attract mode constants
+   101 				; The Atari OS has an attract mode that kicks in after inactivity
+   102 				; to prevent screen burn-in. It does this by desaturating all colors
+   103 				; making everything appear as shades of grey/blue.
+   104 				; We must continuously reset these in our main loop to keep colors!
+   105 				; =====================================================================
+   106 = 004D			ATRACT  = $4D       ; attract mode counter — OS increments this each frame
+   107 				                    ; when it reaches a threshold attract mode activates
+   108 				                    ; we keep writing 0 to prevent it from activating
+   109 = 004E			ATRMSK  = $4E       ; attract mode color mask
+   110 				                    ; OS ANDs all colors with this value
+   111 				                    ; $FE strips hue leaving only luminance (grey/blue)
+   112 				                    ; $FF = full color (no masking) — what we want
+     2 				        icl 'routines.asm'
+Source: routines.asm
+     1 				; routines.asm
+     2 				        org $3000               ; routines live at $3000
+     3
+     4 				shipSprite
+     5 FFFF> 3000-346F> 00 00	        .byte $00,$00
+     6 3002 00 00		        .byte $00,$00
+     7 3004 00 00		        .byte $00,$00
+     8 3006 01 80		        .byte $01,$80
+     9 3008 02 20		        .byte $02,$20
+    10 300A 04 10		        .byte $04,$10
+    11 300C 3F FC		        .byte $3F,$FC
+    12 300E 16 24		        .byte $16,$24
+    13 3010 0F F8		        .byte $0F,$F8
+    14 3012 03 E0		        .byte $03,$E0
+    15 3014 00 00		        .byte $00,$00
+    16 3016 00 00		        .byte $00,$00
+    17
+    18 				;=========================================================================================
+    19 				; draw a sprite
+    20 				; Assumptions: caller sets spritePtr_lo/spritePtr_hi 
+    21 				;       (and presumably baseX_lo/baseX_hi/baseY) before calling
+    22 				;
+    23 				; spritePtr = address of shipSprite
+    24 				; row = 0
+    25 				; for byteIndex = 0 to 23:
+    26 				;    spriteByte = read byte at spritePtr, advance spritePtr
+    27 				;    columnBase = (byteIndex mod 2) * 8        ; 0 for even bytes, 8 for odd bytes
+    28 				;    mask = %10000000
+    29 				;    for bitCounter = 0 to 7:
+    30 				;        if spriteByte AND mask != 0:
+    31 				;            plotX = baseX + columnBase + bitCounter
+    32 				;            plotY = baseY + row
+    33 				;            plotPoint
+    34 				;        mask = mask >> 1
+    35 				;    if byteIndex is odd:
+    36 				;        row = row + 1
+    37
+    38
+    39 3018			        .proc drawSprite
+    40
+    41 3018 A9 00 85 AA		        mva #0 spriteRow
+    42 301C A9 00 85 AC		        mva #0 byteCount
+    43 3020 A9 00 85 AB		        mva #0 columnBase
+    44
+    45 3024			spriteloop:
+    46 3024 A0 00		        ldy #0
+    47 3026 B1 A6		        lda (spritePtr_lo),y       ; read current sprite byte
+    48 3028 85 A8		        sta spriteByte
+    49
+    50 302A A9 80 85 A9		        mva #%10000000 spriteMask
+    51 302E A9 00 85 B0		        mva #0 bitCounter
+    52
+    53 3032			bittest:
+    54 3032 A5 A8		        lda spriteByte
+    55 3034 25 A9		        and spriteMask
+    56 3036 F0 1A		        beq skipbit
+    57
+    58 				        ; plotX = baseX + columnBase + bitCounter  (16-bit safe)
+    59 3038 A5 AD		        lda baseX_lo
+    60 303A 18			        clc
+    61 303B 65 AB		        adc columnBase
+    62 303D 18			        clc
+    63 303E 65 B0		        adc bitCounter
+    64 3040 85 80		        sta plotX_lo
+    65 3042 A5 AE		        lda baseX_hi
+    66 3044 69 00		        adc #0
+    67 3046 85 81		        sta plotX_hi
+    68
+    69 				        ; plotY = baseY + spriteRow
+    70 3048 A5 AF		        lda baseY
+    71 304A 18			        clc
+    72 304B 65 AA		        adc spriteRow
+    73 304D 85 82		        sta plotY
+    74
+    75 				        ; save plotX before plotPoint destroys it (we don't need it after, but X loop var matters)
+    76 304F 20 F3 33		        jsr plotPoint
+    77
+    78 3052			skipbit:
+    79 3052 46 A9		        lsr spriteMask
+    80 3054 E6 B0		        inc bitCounter
+    81 3056 A5 B0		        lda bitCounter
+    82 3058 C9 08		        cmp #8
+    83 305A D0 D6		        bne bittest
+    84
+    85 				        ; advance pointer to next byte
+    86 305C E6 A6		        inc spritePtr_lo
+    87 305E D0 02		        bne noCarry
+    88 3060 E6 A7		        inc spritePtr_hi
+    89 3062			noCarry:
+    90 3062 A5 AB		        lda columnBase
+    91 3064 F0 09		        beq setTo8
+    92 3066 A9 00 85 AB		        mva #0 columnBase
+    93 306A E6 AA		        inc spriteRow
+    94 306C 4C 73 30		        jmp afterToggle
+    95 306F			setTo8:
+    96 306F A9 08 85 AB		        mva #8 columnBase
+    97 3073			afterToggle:
+    98
+    99 3073 E6 AC		        inc byteCount
+   100 3075 A5 AC		        lda byteCount
+   101 3077 C9 18		        cmp #24
+   102 3079 D0 A9		        bne spriteloop
+   103
+   104 307B 60			        rts
+   105 				        .endp
+   106
+   107 				;=========================================================================================
+   108 				; draw a circle using Bresenham's circle algorithm
+   109 				; ON ENTRY: cx/cx_hi = center X, cy = center Y, radius = radius
+   110 				; ON EXIT:  circle drawn on screen
+   111
+   112 307C			        .proc drawCircle
+   113
+   114 				        ; initialize error term: cerr = 1 - radius
+   115 307C A9 01		        lda #1
+   116 307E 38			        sec
+   117 307F E5 9E		        sbc radius
+   118 3081 85 A1		        sta cerr_lo
+   119 3083 A9 00		        lda #0
+   120 3085 E9 00		        sbc #0
+   121 3087 85 A2		        sta cerr_hi
+   122
+   123 				        ; initialize offsets
+   124 3089 A9 00 85 9F		        mva #0  circX       ; circX = 0
+   125 308D A5 9E		        lda radius
+   126 308F 85 A0		        sta circY           ; circY = radius
+   127
+   128 3091			circleloop:
+   129
+   130 				        ; plot point 1: (cx + circX, cy + circY)
+   131 3091 A5 9B		        lda cx
+   132 3093 18			        clc
+   133 3094 65 9F		        adc circX
+   134 3096 85 80		        sta plotX_lo
+   135 3098 A5 9C		        lda cx_hi
+   136 309A 69 00		        adc #0
+   137 309C 85 81		        sta plotX_hi
+   138 309E A5 9D		        lda cy
+   139 30A0 18			        clc
+   140 30A1 65 A0		        adc circY
+   141 30A3 85 82		        sta plotY
+   142
+   143 30A5 A5 80		        lda plotX_lo
+   144 30A7 48			        pha
+   145 30A8 A5 81		        lda plotX_hi
+   146 30AA 48			        pha
+   147 30AB 20 F3 33		        jsr plotPoint
+   148 30AE 68			        pla
+   149 30AF 85 81		        sta plotX_hi
+   150 30B1 68			        pla
+   151 30B2 85 80		        sta plotX_lo
+   152
+   153 				        ; plot point 2: (cx - circX, cy + circY)
+   154 30B4 A5 9B		        lda cx
+   155 30B6 38			        sec
+   156 30B7 E5 9F		        sbc circX
+   157 30B9 85 80		        sta plotX_lo
+   158 30BB A5 9C		        lda cx_hi
+   159 30BD E9 00		        sbc #0
+   160 30BF 85 81		        sta plotX_hi
+   161 30C1 A5 9D		        lda cy
+   162 30C3 18			        clc
+   163 30C4 65 A0		        adc circY
+   164 30C6 85 82		        sta plotY
+   165
+   166 30C8 A5 80		        lda plotX_lo
+   167 30CA 48			        pha
+   168 30CB A5 81		        lda plotX_hi
+   169 30CD 48			        pha
+   170 30CE 20 F3 33		        jsr plotPoint
+   171 30D1 68			        pla
+   172 30D2 85 81		        sta plotX_hi
+   173 30D4 68			        pla
+   174 30D5 85 80		        sta plotX_lo
+   175
+   176 				        ; plot point 3: (cx + circX, cy - circY)
+   177 30D7 A5 9B		        lda cx
+   178 30D9 18			        clc
+   179 30DA 65 9F		        adc circX
+   180 30DC 85 80		        sta plotX_lo
+   181 30DE A5 9C		        lda cx_hi
+   182 30E0 69 00		        adc #0
+   183 30E2 85 81		        sta plotX_hi
+   184 30E4 A5 9D		        lda cy
+   185 30E6 38			        sec
+   186 30E7 E5 A0		        sbc circY
+   187 30E9 85 82		        sta plotY
+   188
+   189 30EB A5 80		        lda plotX_lo
+   190 30ED 48			        pha
+   191 30EE A5 81		        lda plotX_hi
+   192 30F0 48			        pha
+   193 30F1 20 F3 33		        jsr plotPoint
+   194 30F4 68			        pla
+   195 30F5 85 81		        sta plotX_hi
+   196 30F7 68			        pla
+   197 30F8 85 80		        sta plotX_lo
+   198
+   199 				        ; plot point 4: (cx - circX, cy - circY)
+   200 30FA A5 9B		        lda cx
+   201 30FC 38			        sec
+   202 30FD E5 9F		        sbc circX
+   203 30FF 85 80		        sta plotX_lo
+   204 3101 A5 9C		        lda cx_hi
+   205 3103 E9 00		        sbc #0
+   206 3105 85 81		        sta plotX_hi
+   207 3107 A5 9D		        lda cy
+   208 3109 38			        sec
+   209 310A E5 A0		        sbc circY
+   210 310C 85 82		        sta plotY
+   211
+   212 310E A5 80		        lda plotX_lo
+   213 3110 48			        pha
+   214 3111 A5 81		        lda plotX_hi
+   215 3113 48			        pha
+   216 3114 20 F3 33		        jsr plotPoint
+   217 3117 68			        pla
+   218 3118 85 81		        sta plotX_hi
+   219 311A 68			        pla
+   220 311B 85 80		        sta plotX_lo
+   221
+   222 				        ; plot point 5: (cx + circY, cy + circX)
+   223 311D A5 9B		        lda cx
+   224 311F 18			        clc
+   225 3120 65 A0		        adc circY
+   226 3122 85 80		        sta plotX_lo
+   227 3124 A5 9C		        lda cx_hi
+   228 3126 69 00		        adc #0
+   229 3128 85 81		        sta plotX_hi
+   230 312A A5 9D		        lda cy
+   231 312C 18			        clc
+   232 312D 65 9F		        adc circX
+   233 312F 85 82		        sta plotY
+   234
+   235 3131 A5 80		        lda plotX_lo
+   236 3133 48			        pha
+   237 3134 A5 81		        lda plotX_hi
+   238 3136 48			        pha
+   239 3137 20 F3 33		        jsr plotPoint
+   240 313A 68			        pla
+   241 313B 85 81		        sta plotX_hi
+   242 313D 68			        pla
+   243 313E 85 80		        sta plotX_lo
+   244
+   245 				        ; plot point 6: (cx - circY, cy + circX)
+   246 3140 A5 9B		        lda cx
+   247 3142 38			        sec
+   248 3143 E5 A0		        sbc circY
+   249 3145 85 80		        sta plotX_lo
+   250 3147 A5 9C		        lda cx_hi
+   251 3149 E9 00		        sbc #0
+   252 314B 85 81		        sta plotX_hi
+   253 314D A5 9D		        lda cy
+   254 314F 18			        clc
+   255 3150 65 9F		        adc circX
+   256 3152 85 82		        sta plotY
+   257
+   258 3154 A5 80		        lda plotX_lo
+   259 3156 48			        pha
+   260 3157 A5 81		        lda plotX_hi
+   261 3159 48			        pha
+   262 315A 20 F3 33		        jsr plotPoint
+   263 315D 68			        pla
+   264 315E 85 81		        sta plotX_hi
+   265 3160 68			        pla
+   266 3161 85 80		        sta plotX_lo
+   267
+   268 				        ; plot point 7: (cx + circY, cy - circX)
+   269 3163 A5 9B		        lda cx
+   270 3165 18			        clc
+   271 3166 65 A0		        adc circY
+   272 3168 85 80		        sta plotX_lo
+   273 316A A5 9C		        lda cx_hi
+   274 316C 69 00		        adc #0
+   275 316E 85 81		        sta plotX_hi
+   276 3170 A5 9D		        lda cy
+   277 3172 38			        sec
+   278 3173 E5 9F		        sbc circX
+   279 3175 85 82		        sta plotY
+   280
+   281 3177 A5 80		        lda plotX_lo
+   282 3179 48			        pha
+   283 317A A5 81		        lda plotX_hi
+   284 317C 48			        pha
+   285 317D 20 F3 33		        jsr plotPoint
+   286 3180 68			        pla
+   287 3181 85 81		        sta plotX_hi
+   288 3183 68			        pla
+   289 3184 85 80		        sta plotX_lo
+   290
+   291 				        ; plot point 8: (cx - circY, cy - circX)
+   292 3186 A5 9B		        lda cx
+   293 3188 38			        sec
+   294 3189 E5 A0		        sbc circY
+   295 318B 85 80		        sta plotX_lo
+   296 318D A5 9C		        lda cx_hi
+   297 318F E9 00		        sbc #0
+   298 3191 85 81		        sta plotX_hi
+   299 3193 A5 9D		        lda cy
+   300 3195 38			        sec
+   301 3196 E5 9F		        sbc circX
+   302 3198 85 82		        sta plotY
+   303
+   304 319A A5 80		        lda plotX_lo
+   305 319C 48			        pha
+   306 319D A5 81		        lda plotX_hi
+   307 319F 48			        pha
+   308 31A0 20 F3 33		        jsr plotPoint
+   309 31A3 68			        pla
+   310 31A4 85 81		        sta plotX_hi
+   311 31A6 68			        pla
+   312 31A7 85 80		        sta plotX_lo
+   313
+   314 				        ; advance circX
+   315 31A9 E6 9F		        inc circX
+   316
+   317 				        ; check sign of cerr
+   318 31AB A5 A2		        lda cerr_hi
+   319 31AD 30 19		        bmi update_negative     ; cerr < 0
+   320
+   321 				        ; positive path: cerr >= 0
+   322 31AF C6 A0		        dec circY               ; circY = circY - 1
+   323 31B1 A5 9F		        lda circX
+   324 31B3 38			        sec
+   325 31B4 E5 A0		        sbc circY               ; A = circX - circY
+   326 31B6 0A			        asl                     ; A = 2*(circX-circY)
+   327 31B7 18			        clc
+   328 31B8 69 01		        adc #1                  ; A = 2*(circX-circY) + 1
+   329 31BA 18			        clc
+   330 31BB 65 A1		        adc cerr_lo
+   331 31BD 85 A1		        sta cerr_lo
+   332 31BF A5 A2		        lda cerr_hi
+   333 31C1 69 00		        adc #0
+   334 31C3 85 A2		        sta cerr_hi
+   335 31C5 4C D9 31		        jmp check_done          ; skip negative path
+   336
+   337 31C8			update_negative:
+   338 				        ; negative path: cerr < 0
+   339 31C8 A5 9F		        lda circX
+   340 31CA 0A			        asl                     ; A = 2*circX
+   341 31CB 18			        clc
+   342 31CC 69 01		        adc #1                  ; A = 2*circX + 1
+   343 31CE 18			        clc
+   344 31CF 65 A1		        adc cerr_lo
+   345 31D1 85 A1		        sta cerr_lo
+   346 31D3 A5 A2		        lda cerr_hi
+   347 31D5 69 00		        adc #0
+   348 31D7 85 A2		        sta cerr_hi
+   349 				                                ; fall through to check_done
+   350
+   351 31D9			check_done:
+   352 31D9 A5 9F		        lda circX
+   353 31DB C5 A0		        cmp circY
+   354 31DD 90 03		        bcc keep_going      ; circX < circY — short forward branch
+   355 31DF F0 01		        beq keep_going      ; circX = circY — short forward branch
+   356 31E1 60			        rts                 ; circX > circY — done!
+   357 31E2			keep_going:
+   358 31E2 4C 91 30		        jmp circleloop      ; jump back — unlimited range
+   359 				        .endp
+   360
+   361
+   362 				; =====================================================================
+   363 				; fightAttract
+   364 				; Call this every frame in your stop loop to prevent attract mode
+   365 				; from desaturating your colors
+   366 				; ON ENTRY: nothing
+   367 				; ON EXIT:  attract mode defeated for this frame
+   368 				;======================================================================
+   369 31E5			        .proc fightAttract
+   370
+   371 				        ; defeat attract mode and set colors
+   372 31E5 A9 00 85 4D		        mva #0    ATRACT
+   373 31E9 A9 FF 85 4E		        mva #$FF  ATRMSK
+   374
+   375 31ED 60			        rts
+   376 				        .endp
+   377
+   378 				; =====================================================================
+   379 				; Clear the screen
+   380
+   381 31EE			        .proc clearScreen
+   382
+   383 				; initialize pointer from SAVMSC
+   384 31EE A5 58		        lda SAVMSC
+   385 31F0 85 85		        sta scrptr_lo
+   386 31F2 A5 59		        lda SAVMSC+1
+   387 31F4 85 86		        sta scrptr_hi
+   388
+   389 				; here we have a nested loop the iner loop will start at 0 and end at 255. 
+   390 				; When Y overflows from 255 to 0, bne does NOT branch (falls through)
+   391 				; because Y equals zero — exiting the inner loop into the outer loop.
+   392
+   393 31F6 A2 1E		        ldx #30             ; X = 30 pages to clear
+   394 31F8 A0 00		        ldy #0              ; Y = byte index within page
+   395
+   396 31FA			clearpage:
+   397 31FA A9 00		        lda #$00
+   398 31FC 91 85		        sta (scrptr_lo),y   ; write $00
+   399 31FE C8			        iny                 ; next byte
+   400 31FF D0 F9		        bne clearpage       ; inner loop — 256 bytes
+   401
+   402 3201 E6 86		        inc scrptr_hi       ; advance to next page
+   403 3203 CA			        dex                 ; X = X - 1
+   404 3204 D0 F4		        bne clearpage       ; outer loop — 30 pages
+   405
+   406 3206 60			        rts
+   407 				        .endp
+   408
+   409
+   410 				; =====================================================================
+   411 				; Open Graphics Mode 8
+   412
+   413 3207			        .proc openGR8
+   414
+   415 				; =====================================================================
+   416 				; STEP 1: Close IOCB6
+   417 				; Good practice to close before opening — ensures clean state.
+   418 				; ON ENTRY: X must contain IOCB number × $10 ($60 for IOCB6)
+   419 				; ON ENTRY: ICCOM must contain the command ($0C = CLOSE)
+   420 				; ON EXIT:  IOCB6 is closed and ready to be reopened
+   421 				; =====================================================================
+   422 3207 A2 60		        ldx #$60                    ; X = $60        (select IOCB6)
+   423 3209 A9 0C		        lda #$0C                    ; A = $0C        (CLOSE command)
+   424 320B 9D 42 03		        sta ICCOM,x                 ; ICCOM = $0C    (store command in IOCB6)
+   425 320E 20 56 E4		        jsr CIOV                    ; CALL CIOV      (execute the close)
+   426
+   427 				; =====================================================================
+   428 				; STEP 2: Open Graphics Mode 8
+   429 				; Fills in all IOCB6 fields then calls CIOV to execute the open.
+   430 				; CIO sets up the display list, allocates screen RAM, configures
+   431 				; ANTIC — everything needed for graphics mode automatically.
+   432 				; ON ENTRY: nothing required
+   433 				; ON EXIT:  GR.8 screen is active, SAVMSC points to screen RAM
+   434 				; =====================================================================
+   435
+   436
+   437 				;   Draw yellow pixels on the Atari 800XL in Graphics Mode 8
+   438 				;   Uses CIO (Central I/O) to open the graphics mode, then writes
+   439 				;   pixel data directly to screen RAM.
+   440 				;   GR.8:   320 pixels wide × 192 tall   1 bit per pixel     2 colors
+   441 				;   GR.8:   40 bytes × 192 rows = 7,680 bytes
+   442 				;   GR.8:   320 pixels ÷ 8 pixels per byte = 40 bytes per row
+   443 				;   GR.8 byte:  P P P P P P P P
+   444 				;               | | | | | | | |
+   445 				;               7 6 5 4 3 2 1 0   (8 pixels, 1 bit each, on or off)
+   446
+   447 3211 A2 60		        ldx #$60                    ; X = $60        (select IOCB6)
+   448 3213 A9 03		        lda #$03                    ; A = $03        (OPEN command)
+   449 3215 9D 42 03		        sta ICCOM,x                 ; ICCOM = $03    (store open command)
+   450 3218 A9 6D		        lda #<scrname               ; A = low byte of "S:" string address
+   451 321A 9D 44 03		        sta ICBAL,x                 ; ICBAL = low byte (tell CIO device name location)
+   452 321D A9 34		        lda #>scrname               ; A = high byte of "S:" string address
+   453 321F 9D 45 03		        sta ICBAH,x                 ; ICBAH = high byte
+   454 3222 A9 08		        lda #$08                    ; A = $08        (graphics mode 8)
+   455 3224 9D 4B 03		        sta ICAX2,x                 ; ICAX2 = $08    (store graphics mode number)
+   456 3227 A9 0C		        lda #$0C                    ; A = $0C        (read/write access)
+   457 3229 9D 4A 03		        sta ICAX1,x                 ; ICAX1 = $0C    (store access mode)
+   458 322C 20 56 E4		        jsr CIOV                    ; CALL CIOV      (execute open — sets up entire graphics mode!)
+   459
+   460 				; Step 3: Setup color registers
+   461 				; change COLPF1 to change pixel color
+   462
+   463 322F A9 1E 8D C5 02	        mva #$1E  $02C5     ; COLPF1 = yellow (foreground - pixel color)
+   464 3234 A9 00 8D C6 02	        mva #$00  $02C6     ; COLPF2 = black (background)
+   465 3239 A9 00 8D C8 02	        mva #$00  $02C8     ; COLBK  = black (border)
+   466
+   467 323E 60			        rts
+   468 				        .endp
+   469
+   470 				;=========================================================================================
+   471 				; draw a line using Bresenham's algorithm
+   472
+   473 323F			        .proc drawLine
+   474
+   475 				        ; first step, compute:
+   476 				        ; dx = x2 - x1    (16-bit subtraction)
+   477 				        ; dy = y2 - y1    (8-bit subtraction)
+   478
+   479 323F A5 92		        lda y2          ; A = Y2
+   480 3241 38			        sec             ; set carry
+   481 3242 E5 8F		        sbc y1          ; A = A - Y1
+   482 3244 85 95		        sta dy          ; dy = A
+   483
+   484 3246 A5 90		        lda x2          ; A = x2 (low byte)
+   485 3248 38			        sec             ; set carry
+   486 3249 E5 8D		        sbc x1          ; A = A - X1 (low byte)
+   487 324B 85 93		        sta dx_lo       ; save low byte, but do not re-set carry
+   488
+   489 324D A5 91		        lda x2_hi       ; A = X2 (high byte)
+   490 324F E5 8E		        sbc x1_hi       ; A = A - X1 (high byte)
+   491 3251 85 94		        sta dx_hi       ; save high byte
+   492
+   493 				        ; check for vertical line (dx = 0)
+   494 3253 A5 93		        lda dx_lo
+   495 3255 05 94		        ora dx_hi       ; OR low and high bytes together
+   496 3257 D0 33		        bne not_vertical ; if result != 0, not vertical
+   497
+   498 				        ; handle vertical line
+   499 				        ; initialize position first!
+   500 3259 A5 8D		        lda x1
+   501 325B 85 80		        sta plotX_lo
+   502 325D A5 8E		        lda x1_hi
+   503 325F 85 81		        sta plotX_hi
+   504 3261 A5 8F		        lda y1
+   505 3263 85 82		        sta plotY
+   506
+   507 				        ; just loop Y from y1 to y2
+   508 3265			vertical_loop:
+   509 3265 A5 80		        lda plotX_lo    ; save plotX before plotPoint destroys it
+   510 3267 48			        pha
+   511 3268 A5 81		        lda plotX_hi
+   512 326A 48			        pha
+   513 				        
+   514 326B 20 F3 33		        jsr plotPoint
+   515 				        
+   516 326E 68			        pla             ; restore plotX
+   517 326F 85 81		        sta plotX_hi
+   518 3271 68			        pla
+   519 3272 85 80		        sta plotX_lo
+   520 				        
+   521 3274 E6 82		        inc plotY
+   522 3276 A5 82		        lda plotY
+   523 3278 C5 92		        cmp y2
+   524 327A D0 E9		        bne vertical_loop
+   525 				        
+   526 				        ; plot final point
+   527 327C A5 80		        lda plotX_lo
+   528 327E 48			        pha
+   529 327F A5 81		        lda plotX_hi
+   530 3281 48			        pha
+   531 3282 20 F3 33		        jsr plotPoint
+   532 3285 68			        pla
+   533 3286 85 81		        sta plotX_hi
+   534 3288 68			        pla
+   535 3289 85 80		        sta plotX_lo
+   536 				        
+   537 328B 60			        rts
+   538
+   539 328C			not_vertical:
+   540 				        ; continue with normal Bresenham...
+   541
+   542 				        ; initialize current position to start point
+   543 328C A5 8D		        lda x1          ; A = X1
+   544 328E 85 80		        sta plotX_lo    ; plotX_lo = A
+   545 3290 A5 8E		        lda x1_hi       ; A = X1_hi
+   546 3292 85 81		        sta plotX_hi    ; plotX_hi = A
+   547 3294 A5 8F		        lda y1          ; A = Y1
+   548 3296 85 82		        sta plotY       ; plotY = A
+   549
+   550 				        ; initialize error to 0
+   551 3298 A9 00 85 96		        mva #0 err_lo           ; err_lo = 0
+   552 329C A9 00 85 97		        mva #0 err_hi           ; err_hi = 0
+   553
+   554 32A0			lineloop:
+   555 				        ; save plotX before plotPoint destroys it
+   556 32A0 A5 80		        lda plotX_lo
+   557 32A2 48			        pha
+   558 32A3 A5 81		        lda plotX_hi
+   559 32A5 48			        pha
+   560
+   561 32A6 20 F3 33		        jsr plotPoint
+   562
+   563 				        ; restore plotX after plotPoint
+   564 32A9 68			        pla
+   565 32AA 85 81		        sta plotX_hi
+   566 32AC 68			        pla
+   567 32AD 85 80		        sta plotX_lo
+   568
+   569 				; add dy to error accumulator (16-bit + 8-bit addition)
+   570 32AF A5 96		        lda err_lo              ; A = err_lo
+   571 32B1 18			        clc                     ; clear carry
+   572 32B2 65 95		        adc dy                  ; A += dy
+   573 32B4 85 96		        sta err_lo              ; err_lo = A
+   574 32B6 A5 97		        lda err_hi              ; A = err_hi
+   575 32B8 69 00		        adc #0                  ; propagate carry trick. if the carry was set it gets added to the high byte
+   576 32BA 85 97		        sta err_hi              ; err_hi = A
+   577
+   578 				        ; check if error * 2 >= dx
+   579 				        ; compute error + error (16-bit)
+   580 32BC A5 96		        lda err_lo              ; A = err_lo
+   581 32BE 18			        clc                     ; clear carry
+   582 32BF 65 96		        adc err_lo              ; A += err_lo (err_lo * 2)
+   583 32C1 85 83		        sta temp_lo             ; temp_lo = A
+   584 32C3 A5 97		        lda err_hi              ; A = err_hi
+   585 32C5 65 97		        adc err_hi              ; A += err_hi ((err_hi * 2) + carry)
+   586 32C7 85 84		        sta temp_hi             ; temp_hi = A
+   587
+   588 				        ; compare temp (error*2) to dx
+   589 				        ; 16-bit comparison: check high byte first, then low byte
+   590 32C9 A5 84		        lda temp_hi     ; A = temp_hi
+   591 32CB C5 94		        cmp dx_hi       ; Does temp_hi == dx_hi? 
+   592 32CD 90 17		        bcc skip_y      ; temp_hi < dx_hi, no Y step needed (branch if carry is clear)
+   593 32CF D0 06		        bne do_y_step   ; temp_hi > dx_hi, Y step needed (branch if not equal)
+   594 32D1 A5 83		        lda temp_lo     ; A = temp_lo (high bytes equal, check low bytes (if we got here, high bytes are equal))
+   595 32D3 C5 93		        cmp dx_lo       ; Does temp_lo == dx_lo?
+   596 32D5 90 0F		        bcc skip_y      ; temp_lo < dx_lo, no Y step needed
+   597
+   598 32D7			do_y_step:
+   599 32D7 E6 82		        inc plotY       ; y = y + 1
+   600
+   601 				        ; error = error - dx (16-bit subtraction)
+   602 32D9 A5 96		        lda err_lo      ; A = err_lo
+   603 32DB 38			        sec             ; set the carry
+   604 32DC E5 93		        sbc dx_lo       ; A -= dx_lo
+   605 32DE 85 96		        sta err_lo      ; err_lo = A
+   606 32E0 A5 97		        lda err_hi      ; A = err_hi
+   607 32E2 E5 94		        sbc dx_hi       ; A -= dex_hi
+   608 32E4 85 97		        sta err_hi      ; err_hi = A
+   609
+   610 32E6			skip_y:
+   611 				        ; advance x (16-bit increment)
+   612 32E6 E6 80		        inc plotX_lo            ; plotX_lo++
+   613 32E8 D0 02		        bne lineloop_check      ; if no overflow, check if done 
+   614 				                                ; if plotX_lo != 0 JUMP FORWARD to lineloop_check
+   615 32EA E6 81		        inc plotX_hi            ; handle overflow from low to high byte
+   616 				                                ; only reaches here if plotX_lo overflowed to 0
+   617
+   618 32EC			lineloop_check:
+   619 				        ; are we done? compare plotX to x2
+   620 32EC A5 80		        lda plotX_lo            ; A = plotX_lo
+   621 32EE C5 90		        cmp x2                  ; test: A = X2 ?
+   622 32F0 D0 AE		        bne lineloop            ; not done, keep going
+   623 				                                ; if plotX_lo != x2 JUMP BACK to lineloop
+   624 32F2 A5 81		        lda plotX_hi            ; A = plotX_hi
+   625 32F4 C5 91		        cmp x2_hi               ; test: A = x2_hi ?
+   626 32F6 D0 A8		        bne lineloop            ; not done, keep going
+   627 				                                ; if plotX_hi != x2_hi JUMP BACK to lineloop
+   628 				                                ; if both match we fall through - done!
+   629
+   630 				        
+   631
+   632 32F8 60			        rts
+   633 				        .endp
+   634
+   635
+   636 				;=========================================================================================
+   637 				; print a string
+   638 				; Assumptions
+   639 				; strptr_lo = low address of the string
+   640 				; strptr_hi = high address of the string
+   641 				;       together we have a 16-bit address of the string
+   642
+   643 				; Y = index of current character to process, starts at 0
+   644 				; example calling code:
+   645 				;       mva #1 csrhinh                  ; hide the cursor
+   646 				;        mva #6 rowcrs                   ; set output row
+   647 				;        mva #10 colcrs                  ; set output column
+   648 				;        
+   649 				;        mva #<string1 strptr_lo         ; low byte of string1 address
+   650 				;        mva #>string1 strptr_hi         ; high byte o f string1 address
+   651 				;        jsr print_string                ; print the string
+   652 				;
+   653 				;========= don't forget you'll need data
+   654 				;       .local string1
+   655 				;        .byte 'HELLO FROM STRING ONE!',0
+   656 				;        .endl
+   657
+   658 				;======================================================================
+   659 32F9			        .proc print_string
+   660 32F9 A0 00		        ldy #0
+   661 32FB			loop:
+   662 32FB B1 8B		        lda (strptr_lo),y               ; with an offset of Y bytes, grab the byte at the 16-bit address
+   663 32FD C9 00		        cmp #0                          ; test if we found the 0 string terminator: A == 0?   
+   664 32FF F0 0D		        beq exit                        ; if true, branch to exit
+   665 3301 98			        tya                             ; A = Y
+   666 3302 48			        pha                             ; push A onto the stack
+   667 3303 B1 8B		        lda (strptr_lo),y               ; re-fetch current byte of string
+   668 3305 20 12 33		        jsr putchar                     ; call putchar to write a character out
+   669 3308 68			        pla                             ; A = pop stack
+   670 3309 A8			        tay                             ; Y = A
+   671 330A C8			        iny                             ; Y = Y + 1
+   672 330B 4C FB 32		        jmp loop                        ; GOTO loop
+   673 330E			exit:
+   674 330E 60			        rts                             ; exit subroutine
+   675 				        .endp
+   676
+   677 330F			stop:
+   678 330F 4C 0F 33		        jmp stop                        ; GOTO stop                   (infinite loop = program halts here)
+   679 				;======================================================================
+   680
+   681 				; print a character
+   682 				; Assumptions
+   683 				; 1. the character is in register A
+   684 				; 2. the character has been converted to ATASCII
+   685 				; 3. before calling, save values of X and Y registers
+   686
+   687 3312			        .proc putchar
+   688 3312 AA			        tax             ; X = A                       (save character from A into X because A is about to be clobbered)
+   689 3313 AD 47 03		        lda putchar_ptr+1 ; A = memory[$347]          (load high byte of OS print routine address)
+   690 3316 48			        pha             ; push A onto stack            (high byte on stack, will be popped second by rts)
+   691 3317 AD 46 03		        lda putchar_ptr ; A = memory[$346]            (load low byte of OS print routine address)
+   692 331A 48			        pha             ; push A onto stack            (low byte on stack, will be popped first by rts)
+   693 331B 8A			        txa             ; A = X                       (restore original character back into A because OS print routine expects character value in A)
+   694 331C 60			        rts             ; RETURN                      (pops OS address from stack and jumps there, OS prints character in A, then returns to main)
+   695 				        .endp           ; end of putchar procedure
+   696
+   697 				;========================================================================================
+   698 				;       print a 16-bit decimal
+   699 				;       ON ENTRY: p16_val_lo/p16_val_hi contains the value to print
+   700
+   701 331D			        .proc printBigDecimal
+   702
+   703 				        ; Ten thousands place
+   704 331D A9 00 85 A5		        mva #0 p16_digit
+   705
+   706 3321			tenthousands:
+   707 				        ; is p16_val >= 10000?
+   708 3321 A5 A4		        lda p16_val_hi          ; A = p16_val_hi
+   709 3323 C9 27		        cmp #$27                ; 10,000 base 10 is $2710, that's why we're comparing $27 here, the hi byte
+   710 3325 90 1A		        bcc doneTenThousands    ; < 10000, done
+   711 3327 D0 06		        bne do_subTenThousands  ; > 10000, subtract
+   712 3329 A5 A3		        lda p16_val_lo          ; A = p16_val_lo
+   713 332B C9 10		        cmp #$10                ; now we're comparing the low byte of the literal $2710 hex value
+   714 332D 90 12		        bcc doneTenThousands    ; = exactly check low byte
+   715
+   716 332F			do_subTenThousands:
+   717 				        ; subtract 10000 (16-bit)
+   718 332F A5 A3		        lda p16_val_lo          ; A = p16_val_lo
+   719 3331 38			        sec                     ; set the carry
+   720 3332 E9 10		        sbc #$10                ; A -= $10 (we are subtracting the low byte first. looks weird because it's a literal)
+   721 3334 85 A3		        sta p16_val_lo          ; p16_val_lo = A
+   722 3336 A5 A4		        lda p16_val_hi          ; A = p16_val_hi
+   723 3338 E9 27		        sbc #$27                ; A -= $27 (we are subtracting the high byte of $2710 or 10,000 base 10)
+   724 333A 85 A4		        sta p16_val_hi          ; p16_val_hi = A
+   725 333C E6 A5		        inc p16_digit           ; p16_digit++
+   726 333E 4C 21 33		        jmp tenthousands        ; keep going
+   727
+   728 3341			doneTenThousands:
+   729 				        ; print the digit
+   730 3341 A5 A5		        lda p16_digit
+   731 3343 18			        clc
+   732 3344 69 30		        adc #offset_to_char
+   733 3346 20 12 33		        jsr putchar
+   734
+   735 				        ; Thousands
+   736 3349 A9 00 85 A5		        mva #0 p16_digit        ; reset our counter
+   737 334D			thousands:
+   738 				        ; is p16_val >= 1000?
+   739 334D A5 A4		        lda p16_val_hi          ; A = p16_val_hi
+   740 334F C9 03		        cmp #$3                 ; 1000 base 10 is $03E8, that's why we're comparing $3 here, the hi byte
+   741 3351 90 1A		        bcc doneThousands       ; < 1000, done
+   742 3353 D0 06		        bne do_subThousands     ; > 1000, subtract
+   743 3355 A5 A3		        lda p16_val_lo          ; A = p16_val_lo
+   744 3357 C9 E8		        cmp #$E8                ; now we're comparing the low byte of the literal $03E8 hex value
+   745 3359 90 12		        bcc doneThousands       ; = exactly check low byte
+   746
+   747 335B			do_subThousands:
+   748 				        ; subtract 1000 (16-bit)
+   749 335B A5 A3		        lda p16_val_lo          ; A = p16_val_lo
+   750 335D 38			        sec                     ; set the carry
+   751 335E E9 E8		        sbc #$E8                ; A -= $E8 (we are subtracting the low byte first. looks weird because it's a literal)
+   752 3360 85 A3		        sta p16_val_lo          ; p16_val_lo = A
+   753 3362 A5 A4		        lda p16_val_hi          ; A = p16_val_hi
+   754 3364 E9 03		        sbc #$3                 ; A -= $3 (we are subtracting the high byte of $03E8 or 1000 base 10)
+   755 3366 85 A4		        sta p16_val_hi          ; p16_val_hi = A
+   756 3368 E6 A5		        inc p16_digit           ; p16_digit++
+   757 336A 4C 4D 33		        jmp thousands           ; keep going
+   758
+   759 336D			doneThousands:
+   760 				        ; print the digit
+   761 336D A5 A5		        lda p16_digit
+   762 336F 18			        clc
+   763 3370 69 30		        adc #offset_to_char
+   764 3372 20 12 33		        jsr putchar      
+   765
+   766
+   767 				        ; Hundreds
+   768 3375 A9 00 85 A5		        mva #0 p16_digit        ; reset our counter
+   769 3379			hundreds:
+   770 				        ; is p16_val >= 100?
+   771 3379 A5 A4		        lda p16_val_hi          ; A = p16_val_hi
+   772 337B C9 00		        cmp #$0                
+   773 337D 90 1A		        bcc doneHundreds     
+   774 337F D0 06		        bne do_subHundreds     
+   775 3381 A5 A3		        lda p16_val_lo          ; A = p16_val_lo
+   776 3383 C9 64		        cmp #$64              
+   777 3385 90 12		        bcc doneHundreds        ; = exactly check low byte
+   778
+   779 3387			do_subHundreds:
+   780 				        ; subtract 100 (16-bit)
+   781 3387 A5 A3		        lda p16_val_lo          ; A = p16_val_lo
+   782 3389 38			        sec                     ; set the carry
+   783 338A E9 64		        sbc #$64                ;  (we are subtracting the low byte first. looks weird because it's a literal)
+   784 338C 85 A3		        sta p16_val_lo          ; p16_val_lo = A
+   785 338E A5 A4		        lda p16_val_hi          ; A = p16_val_hi
+   786 3390 E9 00		        sbc #$0                 ;  (we are subtracting the high byte of $03E8 or 1000 base 10)
+   787 3392 85 A4		        sta p16_val_hi          ; p16_val_hi = A
+   788 3394 E6 A5		        inc p16_digit           ; p16_digit++
+   789 3396 4C 79 33		        jmp hundreds           ; keep going
+   790
+   791 3399			doneHundreds:
+   792 				        ; print the digit
+   793 3399 A5 A5		        lda p16_digit
+   794 339B 18			        clc
+   795 339C 69 30		        adc #offset_to_char
+   796 339E 20 12 33		        jsr putchar   
+   797
+   798 				        ; Tens
+   799 33A1 A9 00 85 A5		        mva #0 p16_digit        ; reset our counter
+   800 33A5			tens:
+   801 				        ; is p16_val >= 10?
+   802 33A5 A5 A4		        lda p16_val_hi          ; A = p16_val_hi
+   803 33A7 C9 00		        cmp #$0                
+   804 33A9 90 1A		        bcc doneTens     
+   805 33AB D0 06		        bne do_subTens     
+   806 33AD A5 A3		        lda p16_val_lo          ; A = p16_val_lo
+   807 33AF C9 0A		        cmp #$0A              
+   808 33B1 90 12		        bcc doneTens        ; = exactly check low byte
+   809
+   810 33B3			do_subTens:
+   811 				        ; subtract 100 (16-bit)
+   812 33B3 A5 A3		        lda p16_val_lo          ; A = p16_val_lo
+   813 33B5 38			        sec                     ; set the carry
+   814 33B6 E9 0A		        sbc #$0A                ;  (we are subtracting the low byte first. looks weird because it's a literal)
+   815 33B8 85 A3		        sta p16_val_lo          ; p16_val_lo = A
+   816 33BA A5 A4		        lda p16_val_hi          ; A = p16_val_hi
+   817 33BC E9 00		        sbc #$0                 ;  (we are subtracting the high byte of $03E8 or 1000 base 10)
+   818 33BE 85 A4		        sta p16_val_hi          ; p16_val_hi = A
+   819 33C0 E6 A5		        inc p16_digit           ; p16_digit++
+   820 33C2 4C A5 33		        jmp tens           ; keep going
+   821
+   822 33C5			doneTens:
+   823 				        ; print the digit
+   824 33C5 A5 A5		        lda p16_digit
+   825 33C7 18			        clc
+   826 33C8 69 30		        adc #offset_to_char
+   827 33CA 20 12 33		        jsr putchar
+   828
+   829 				        ; ones are whatever is left in p16_val_lo
+   830 33CD A5 A3		        lda p16_val_lo
+   831 33CF 18			        clc
+   832 33D0 69 30		        adc #offset_to_char
+   833 33D2 20 12 33		        jsr putchar
+   834
+   835 33D5 60			        rts
+   836 				        .endp
+   837
+   838
+   839 				;========================================================================================
+   840 				        ; print both digits in base 10, from left to right
+   841 				        ; strategy is to continue subracting 10 from our hex value until it is less than 10
+   842 				        ; once we are there we now have the "tens digit" in X and the "ones digit" in A
+   843 				        ; Assumtions: A contains the hex value of the number to print
+   844
+   845 33D6			        .proc printDecimal
+   846 33D6 A2 00		        ldx #0
+   847 33D8			checkCount:
+   848 				        ; if A < 10   → carry = 0  → bcc branches   (carry CLEAR)
+   849 				        ; if A >= 10  → carry = 1  → bcs branches   (carry SET)
+   850 33D8 C9 0A		        cmp #10             ; Does A = 10?
+   851 33DA 90 07		        bcc doneCounting    ; branch if carry is cleared
+   852 33DC 38			        sec                 ; set carry
+   853 33DD E9 0A		        sbc #10             ; A = A - 10
+   854 33DF E8			        inx                 ; X = X + 1
+   855 33E0 4C D8 33		        jmp checkCount
+   856
+   857 33E3			doneCounting:   
+   858 33E3 48			        pha                 ; push(A) (push A onto the stack)
+   859 33E4 8A			        txa                 ; A = X
+   860 33E5 18			        clc
+   861 33E6 69 30		        adc #offset_to_char
+   862 33E8 20 12 33		        jsr putchar
+   863
+   864 33EB 68			        pla                 ; A = pop() (pop the next value off the stack)
+   865 33EC 18			        clc 
+   866 33ED 69 30		        adc #offset_to_char
+   867 33EF 20 12 33		        jsr putchar
+   868 33F2 60			        rts
+   869 				        .endp
+   870 				;==================================================================================================
+   871
+   872 				; plot a point (x,y)
+   873 				; Step 1: Find which ROW we're on
+   874 				;        plotY × 40 = how many bytes to skip to reach our row
+   875 				;        (each row is 40 bytes wide)
+   876 				;        2^3 + 2^2
+   877 				; Step 2: Find which BYTE within that row
+   878 				;        plotX ÷ 8 = which byte contains our pixel
+   879 				;        (each byte holds 8 pixels)
+   880 				;
+   881 				; Step 3: Add them together
+   882 				;        (plotY × 40) + (plotX ÷ 8) = total byte offset from start of screen RAM
+   883 				;
+   884 				; Step 4: Add SAVMSC
+   885 				;        SAVMSC + offset = actual address in memory of our byte
+   886 				;
+   887 				; Step 5: Find which BIT within that byte
+   888 				;        7 - (plotX mod 8) = which bit is our pixel
+   889 				;
+   890 				; Step 6: Set that bit
+   891 				;        read the byte
+   892 				;        OR with our bit mask
+   893 				;        write the byte back
+   894 				;
+   895 33F3			        .proc plotPoint
+   896
+   897 				        ; see multiplyingYby40.txt for full breakdown with an example!
+   898
+   899 				        ; defeat attract mode on every plot
+   900 33F3 A9 00 85 4D		        mva #0    ATRACT
+   901 33F7 A9 FF 85 4E		        mva #$FF  ATRMSK
+   902
+   903 				        ; Step 1: Find which ROW we're on
+   904 33FB A5 82		        lda plotY
+   905 33FD 85 83		        sta temp_lo         ; temp = plotY
+   906 33FF A9 00		        lda #0
+   907 3401 85 84		        sta temp_hi         ; high byte starts at 0
+   908
+   909 				        ; × 2
+   910 3403 06 83		        asl temp_lo         ; shift temp_lo to the left one bit
+   911 3405 26 84		        rol temp_hi         ; shift temp_hi to the left one bit and include the carry 
+   912
+   913 				        ; × 4
+   914 3407 06 83		        asl temp_lo
+   915 3409 26 84		        rol temp_hi
+   916
+   917 				        ; × 8  ← save this!
+   918 340B 06 83		        asl temp_lo
+   919 340D 26 84		        rol temp_hi
+   920 340F A5 83		        lda temp_lo
+   921 3411 85 87		        sta save_lo
+   922 3413 A5 84		        lda temp_hi
+   923 3415 85 88		        sta save_hi
+   924
+   925 				        ; × 16
+   926 3417 06 83		        asl temp_lo
+   927 3419 26 84		        rol temp_hi
+   928
+   929 				        ; × 32
+   930 341B 06 83		        asl temp_lo
+   931 341D 26 84		        rol temp_hi
+   932
+   933 341F A5 83		        lda temp_lo         ; A = temp_lo    (low byte of plotY × 32)
+   934 3421 18			        clc                 ; clear carry
+   935 3422 65 87		        adc save_lo         ; A = temp_lo + save_lo  (add plotY × 8)
+   936 3424 85 83		        sta temp_lo         ; temp_lo = low byte of plotY × 40
+   937
+   938 3426 A5 84		        lda temp_hi         ; A = temp_hi    (high byte of plotY × 32)
+   939 3428 65 88		        adc save_hi         ; A = temp_hi + save_hi + carry  (add high bytes)
+   940 342A 85 84		        sta temp_hi         ; temp_hi = high byte of plotY × 40
+   941 				        ; we now have the offset to our target row in temp_lo and temp_hi
+   942
+   943 				        ; calculate which bit 
+   944 342C A5 80		        lda plotX_lo
+   945 342E 29 07		        and #%00000111      ; mask bottom 3 bits = plotX mod 8
+   946 3430 85 89		        sta bitpos          ; save for Step 5
+   947
+   948 				        ; Step 2: find offset from start of row to our pixel
+   949 				        ; plotX ÷ 8 using 16-bit right shift
+   950 				        ; ON ENTRY: plotX_hi/plotX_lo contains X coordinate (0-319)
+   951 				        ; ON EXIT:  A contains column byte offset (0-39)
+   952 3432 46 81		        lsr plotX_hi        ; shift high byte right, bit 0 → carry
+   953 3434 66 80		        ror plotX_lo        ; carry → bit 7 of low byte, bit 0 → carry
+   954
+   955 3436 46 81		        lsr plotX_hi        ; shift again
+   956 3438 66 80		        ror plotX_lo
+   957
+   958 343A 46 81		        lsr plotX_hi        ; shift again
+   959 343C 66 80		        ror plotX_lo        ; plotX_lo now contains plotX ÷ 8
+   960
+   961 				        ; Step 3: add results from step 1 and 2 together
+   962 343E A5 83		        lda temp_lo
+   963 3440 18			        clc
+   964 3441 65 80		        adc plotX_lo
+   965 3443 85 83		        sta temp_lo
+   966
+   967 3445 A5 84		        lda temp_hi
+   968 3447 69 00		        adc #0
+   969 3449 85 84		        sta temp_hi
+   970 				        ; temp now contains total byte offset from SAVMSC
+   971
+   972 				        ; Step 4: Add SAVMSC Base Address
+   973 344B A5 83		        lda temp_lo
+   974 344D 18			        clc
+   975 344E 65 58		        adc SAVMSC
+   976 3450 85 85		        sta scrptr_lo
+   977
+   978 3452 A5 84		        lda temp_hi
+   979 3454 65 59		        adc SAVMSC+1
+   980 3456 85 86		        sta scrptr_hi
+   981
+   982 				        ; Step 5: find which bit to turn on
+   983 				        ; algo:  bit position = 7 - (plotX mod 8)
+   984 				        ; Step 5: find which bit to turn on
+   985 3458 A9 80		        lda #$80            ; A = %10000000  (start with bit 7)
+   986 345A A6 89		        ldx bitpos          ; X = number of times to shift right
+   987 345C F0 04		        beq done_shift      ; if bitpos = 0 no shifting needed!
+   988 345E			shift_loop:
+   989 345E 4A			        lsr                 ; shift A right one position
+   990 345F CA			        dex                 ; X = X - 1
+   991 3460 D0 FC		        bne shift_loop      ; if X != 0 keep shifting
+   992 3462			done_shift:
+   993 				                            ; A now contains our bit mask
+   994
+   995 				        ; Step 6: turn on our bit!!
+   996 3462 85 8A		        sta bitmask             ; save mask
+   997 3464 A0 00		        ldy #0                  ; Y = 0 for indirect indexed addressing
+   998 3466 B1 85		        lda (scrptr_lo),y       ; read current byte from screen RAM
+   999 3468 05 8A		        ora bitmask             ; OR with our bit mask (sets our pixel bit)
+  1000 346A 91 85		        sta (scrptr_lo),y       ; write modified byte back to screen RAM
+  1001
+  1002 346C 60			        rts
+  1003 				        .endp
+  1004 				;======================================================================
+  1005
+  1006 				; =====================================================================
+  1007 				; DATA
+  1008 				; =====================================================================
+  1009 346D 53 3A 9B		scrname .byte 'S:',$9B             ; device name string for CIO OPEN
+  1010 				                                    ; 'S:' = screen device
+  1011 				                                    ; $9B  = ATASCII end-of-line terminator
+     3
+     4 3470			        org $2000
+     5
+     6 2000			        .proc main
+     7 				    
+     8
+     9
+    10 				;======================================================
+    11 				; draw pixels example
+    12 				;======================================================
+    13
+    14 2000-2022> 20 07 32	        jsr openGR8
+    15 2003 20 EE 31		        jsr clearScreen
+    16
+    17
+    18 				        ; initialize sprite pointer to start of data
+    19 2006 A9 00		        lda #<shipSprite
+    20 2008 85 A6		        sta spritePtr_lo
+    21 200A A9 30		        lda #>shipSprite
+    22 200C 85 A7		        sta spritePtr_hi
+    23
+    24 200E A9 98 85 AD		        mva #152 baseX_lo
+    25 2012 A9 00 85 AE		        mva #0 baseX_hi
+    26 2016 A9 AF 85 AF		        mva #175 baseY
+    27
+    28 201A 20 18 30		        jsr drawSprite
+    29
+    30
+    31 201D			halt:
+    32 201D 20 E5 31		        jsr fightAttract
+    33 2020 4C 1D 20		        jmp halt
+    34
+    35 				        .endp
+    36
+    37 				;===================================================================
+    38 				; Data section
+    39 				;===================================================================
+    40 				        ;.local string1
+    41 				        ;.byte 'HELLO FROM STRING ONE!',0
+    42 				        ;.endl
+    43
+    44
+    45 02E0-02E1> 00 20		        run main
