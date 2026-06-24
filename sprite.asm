@@ -25,12 +25,26 @@
         mva #0 baseX_hi
         mva #175 baseY
 
-        jsr drawSprite
+        jsr drawSprite           ; draw the ship at its starting position
 
+moveUp:
+        ldx #1                  ; pause ~0.3 seconds (PAL) so the
+                                ; current frame is visible to the eye
+        jsr waitFrames
 
-halt:
+        jsr eraseSprite           ; clear the ship from its current spot
+
+        dec baseY                 ; move up by one pixel
+
+        jsr drawSprite             ; redraw the ship at the new position
+
+        lda baseY
+        cmp #0                      ; reached the top of the screen?
+        bne moveUp                   ; no — keep climbing
+
+stop:
         jsr fightAttract
-        jmp halt
+        jmp stop
 
         .endp
 
